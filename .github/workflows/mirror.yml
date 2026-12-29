@@ -1,0 +1,120 @@
+name: mirror
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      skip_release:
+        description: 只构建不上传 Release
+        type: boolean
+        default: false
+  schedule:
+    - cron: "0 18 * * 0"
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: mirror-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      UPSTREAM: https://bnb.mapleup.cn
+      GH_REPO: ${{ github.repository }}
+      ATOMGIT_REPO: aztcd/pt-web
+      GH_PROXY: https://v6.gh-proxy.com
+      WORKERS: "8"
+    steps:
+      - name: 检出
+        uses: actions/checkout@v4
+
+      - name: Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 环境自检
+        run: |
+          set -eux
+          python -V
+          curl -sS -o /dev/null -w 'upstream=%{http_code}\n' --max-time 25 "$UPSTREAM/"
+          curl -sS -o /dev/null -w 'atomgit=%{http_code}\n' --max-time 25 https://atomgit.com/ || true
+          df -h / | tail -1
+
+      - name: 抓取站点壳与 API 快照
+        run: python tools/fetch_shell.py
+
+      - name: 解析版本 tag
+        id: tag
+        run: |
+          PIN=$(python -c "import json;print(json.load(open('out/api/info.json'))['manifestSha256'])")
+          echo "pin=$PIN" >> "$GITHUB_OUTPUT"
+          echo "tag=v-${PIN:0:8}" >> "$GITHUB_OUTPUT"
+          echo "资源版本 tag = v-${PIN:0:8}"
+
+      - name: 抓取资源包与程序包
+        run: python tools/fetch_pack.py
+
+      - name: 构建门户站与离线包
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: python tools/build_site.py
+
+      - name: 静态自检（前端改造与语法）
+        run: |
+          set -eux
+          node --version
+          node --check out/dist/offline/www/cloud-cache.mjs
+          node --check out/dist/offline/www/cloud-sw.mjs
+          node --check out/dist/offline/www/cloud-loading-view.mjs
+          grep -q "MIRROR_SOURCE_OK" out/dist/offline/www/cloud-cache.mjs
+          grep -q "data-bnb2-asset-pin" out/dist/offline/www/api/cloud-assets/game
+          grep -q "Range" out/dist/offline/serve.py
+          python -c "import json;[json.load(open(f)) for f in ('out/dist/assets/status.json','out/dist/offline/assets.json','out/release-index.json')]"
+
+      - name: 发布 Release（GitHub + AtomGit）
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.skip_release != true }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ATOMGIT_TOKEN: ${{ secrets.ATOMGIT_TOKEN }}
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: python tools/publish.py
+
+      - name: 汇总
+        if: always()
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+          PIN: ${{ steps.tag.outputs.pin }}
+        run: python tools/summary.py
+
+      - name: 上传构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: pt-web-dist-${{ steps.tag.outputs.tag }}
+          path: |
+            out/dist
+            out/shell-index.json
+            out/release-index.json
+          retention-days: 14
+
+      - name: 配置 Pages
+        id: pages
+        uses: actions/configure-pages@v5
+        continue-on-error: true
+
+      - name: 打包 Pages 产物
+        if: steps.pages.outcome == 'success'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: out/dist
+
+      - name: 部署 Pages
+        if: steps.pages.outcome == 'success'
+        uses: actions/deploy-pages@v4
