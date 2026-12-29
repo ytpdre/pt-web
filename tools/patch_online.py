@@ -99,6 +99,34 @@ def patch_cache(src: str) -> str:
         "cache:play-url",
         1,
     )
+    src = must(
+        src,
+        "signal:AbortSignal.any([signal,AbortSignal.timeout(90000)])",
+        "signal:AbortSignal.any([signal,AbortSignal.timeout(180000)])",
+        "cache:pack-timeout",
+        1,
+    )
+    src = must(
+        src,
+        "if(r.status===206)return r;",
+        "if(r.status===206||r.status===200)return r;",
+        "cache:program-200",
+        1,
+    )
+    src = must(
+        src,
+        "if(r.status!==206||range&&range!==",
+        "if((r.status!==206&&r.status!==200)||range&&range!==",
+        "cache:program-range-guard",
+        1,
+    )
+    src = must(
+        src,
+        "const ctl=AbortSignal.any([signal,AbortSignal.timeout(75000)]);",
+        "const ctl=AbortSignal.any([signal,AbortSignal.timeout(180000)]);",
+        "cache:program-timeout",
+        1,
+    )
     return src
 
 
@@ -219,36 +247,8 @@ def patch_sw(src: str) -> str:
     src = must(
         src,
         "img-src 'self' blob:;",
-        "img-src 'self' blob: " + CDN.replace(" ", " ") + ";",
+        "img-src 'self' blob: https://cdn.jsdelivr.net https://testingcf.jsdelivr.net https://gcore.jsdelivr.net https://fastly.jsdelivr.net;",
         "sw:csp-img",
-        1,
-    )
-    src = must(
-        src,
-        "signal:AbortSignal.any([signal,AbortSignal.timeout(90000)])",
-        "signal:AbortSignal.any([signal,AbortSignal.timeout(180000)])",
-        "sw:pack-timeout",
-        1,
-    )
-    src = must(
-        src,
-        "if(r.status===206)return r;",
-        "if(r.status===206||r.status===200)return r;",
-        "sw:program-200",
-        1,
-    )
-    src = must(
-        src,
-        "if(r.status!==206||range&&range!==",
-        "if((r.status!==206&&r.status!==200)||range&&range!==",
-        "sw:program-range-guard",
-        1,
-    )
-    src = must(
-        src,
-        "const ctl=AbortSignal.any([signal,AbortSignal.timeout(75000)]);",
-        "const ctl=AbortSignal.any([signal,AbortSignal.timeout(180000)]);",
-        "sw:program-timeout",
         1,
     )
     return src
