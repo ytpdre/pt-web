@@ -254,14 +254,14 @@ def patch_sw(src: str) -> str:
     src = must(
         src,
         "connect-src 'self' https://qd-tjwq-person.tjtele.com",
-        "connect-src 'self' https://cdn.jsdelivr.net https://testingcf.jsdelivr.net https://gcore.jsdelivr.net https://fastly.jsdelivr.net https://gh-proxy.com https://ghproxy.net https://qd-tjwq-person.tjtele.com",
+        "connect-src 'self' https://cdn.jsdelivr.net https://testingcf.jsdelivr.net https://gcore.jsdelivr.net https://fastly.jsdelivr.net https://gh-proxy.com https://ghproxy.net https://qd-tjwq-person.tjtele.com https://hm.baidu.com",
         "sw:csp-connect",
         1,
     )
     src = must(
         src,
         "img-src 'self' blob:;",
-        "img-src 'self' blob: https://cdn.jsdelivr.net https://testingcf.jsdelivr.net https://gcore.jsdelivr.net https://fastly.jsdelivr.net;",
+        "img-src 'self' blob: https://cdn.jsdelivr.net https://testingcf.jsdelivr.net https://gcore.jsdelivr.net https://fastly.jsdelivr.net https://hm.baidu.com;",
         "sw:csp-img",
         1,
     )
