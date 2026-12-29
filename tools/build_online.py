@@ -64,7 +64,7 @@ def write(path: pathlib.Path, text: str) -> None:
     path.write_text(text, encoding="utf-8")
 
 
-def split_pack(pack: pathlib.Path, outdir: pathlib.Path, shard: int) -> tuple[list[dict], int]:
+def split_pack(pack: pathlib.Path, outdir: pathlib.Path, shard: int, url_prefix: str = "") -> tuple[list[dict], int]:
     outdir.mkdir(parents=True, exist_ok=True)
     parts: list[dict] = []
     total = pack.stat().st_size
@@ -84,7 +84,7 @@ def split_pack(pack: pathlib.Path, outdir: pathlib.Path, shard: int) -> tuple[li
                         raise SystemExit("[online] 资源包读取提前结束")
                     out.write(block)
                     left -= len(block)
-            parts.append({"u": name, "s": start, "n": size})
+            parts.append({"u": url_prefix + name, "s": start, "n": size})
             idx += 1
             start += size
     return parts, total
@@ -256,7 +256,7 @@ def main() -> int:
         raise SystemExit("[online] 缺少 out/data/program.gz")
 
     # Pages 同源兜底分片
-    parts, total = split_pack(pack, DIST / "assets/pack", SHARD)
+    parts, total = split_pack(pack, DIST / "assets/pack", SHARD, "assets/pack/")
     shutil.copy2(program_gz, DIST / "assets/pack/program.mjs.gz")
     write(api_out / "source.json", json.dumps({"url": "assets/pack/pack.bin"}, ensure_ascii=False))
 
@@ -284,8 +284,7 @@ def main() -> int:
     log(f"jsd 分片 {len(jsd_parts)} 片 / {total/1048576:.2f} MiB")
 
     # 程序包走 jsDelivr（壳已放宽 Range 要求）
-    cdn = f"https://{JSD_HOSTS[0]}/gh/{repo}@{JSD_BRANCH}/program.mjs.gz"
-    write(api_out / "program.json", json.dumps({"url": cdn}, ensure_ascii=False))
+    write(api_out / "program.json", json.dumps({"url": "assets/pack/program.mjs.gz"}, ensure_ascii=False))
     log(f"程序包源 = {cdn}")
 
     write(DIST / "pack-shim.js", shim_js(parts, total, tag, repo, jsd_meta))
