@@ -195,6 +195,33 @@ def download_pack(manifest: dict) -> tuple[pathlib.Path, bool]:
     return pack_path, False
 
 
+def fetch_program_fallback(pc: dict) -> bytes:
+    """上游程序源 403/超时时，从 jsDelivr packdata 分支取同一程序云包。"""
+    repo = os.environ.get("GH_REPO", "").strip()
+    want = pc["sha256"]
+    size = int(pc["bytes"])
+    hosts = ("cdn.jsdelivr.net", "testingcf.jsdelivr.net", "gcore.jsdelivr.net", "fastly.jsdelivr.net")
+    if not repo:
+        raise RuntimeError("GH_REPO 未设置，无法使用 jsDelivr 兜底")
+    for host in hosts:
+        url = f"https://{host}/gh/{repo}@packdata/program.mjs.gz"
+        try:
+            log(f"程序包兜底 -> {host}")
+            req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "*/*"})
+            with urllib.request.urlopen(req, timeout=300) as resp:
+                data = resp.read()
+            if len(data) != size:
+                raise RuntimeError(f"长度不符 {len(data)} != {size}")
+            got = hashlib.sha256(data).hexdigest()
+            if got != want:
+                raise RuntimeError(f"SHA 不符 {got[:12]}")
+            log(f"程序包兜底成功 {host} {len(data)} B")
+            return data
+        except Exception as exc:  # noqa: BLE001
+            log(f"  兜底失败 {host}: {exc}")
+    raise RuntimeError("程序包所有兜底来源均失败")
+
+
 def download_program(info: dict) -> dict:
     pc = info.get("programCloud")
     meta = {
@@ -210,8 +237,12 @@ def download_program(info: dict) -> dict:
     url = psrc["url"]
     log(f"程序源 -> {urllib.parse.urlparse(url).hostname}")
 
-    packed = fetch_range(url, 0, int(pc["bytes"]), tries=5,
-                         resolver=lambda: get_json(f"program-source?sha256={pc['programSha']}")["url"])
+    try:
+        packed = fetch_range(url, 0, int(pc["bytes"]), tries=5,
+                             resolver=lambda: get_json(f"program-source?sha256={pc['programSha']}")["url"])
+    except Exception as exc:  # noqa: BLE001
+        log(f"程序源下载失败（{exc}），回退 jsDelivr packdata")
+        packed = fetch_program_fallback(pc)
     got_gz = hashlib.sha256(packed).hexdigest()
     if got_gz != pc["sha256"]:
         log(f"FATAL 程序 gz SHA 不符 {got_gz} != {pc['sha256']}")
@@ -278,3 +309,4 @@ def main() -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+
