@@ -167,6 +167,20 @@ def patch_sw(src: str) -> str:
     )
     src = must(
         src,
+        "const csp=\"default-src 'self'; script-src 'self';",
+        "const csp=\"default-src 'self'; script-src 'self' 'unsafe-inline' https://hm.baidu.com/hm.js;",
+        "sw:csp-inline",
+        1,
+    )
+    src = must(
+        src,
+        "if(metricsHash?.length===44&&/^[A-Za-z0-9+/]{43}=$/.test(metricsHash)){",
+        "if(false){",
+        "sw:csp-metrics",
+        1,
+    )
+    src = must(
+        src,
         "net('/api/cloud-assets/presentation'",
         "net(SWB+'/assets/api/presentation.json'",
         "sw:presentation",
