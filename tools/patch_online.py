@@ -5,7 +5,7 @@
 不再依赖上游 OSS、Release 或第三方跨域代理。
 
 输入：out/shell（fetch_shell.py 抓下的原样壳）、out/api
-输出：out/shell 就地改造（幂等标记 PATCH_ONLINE_V3）
+输出：out/shell 就地改造（幂等标记 PATCH_ONLINE_V5）
 """
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ import shutil
 import sys
 
 SHELL = pathlib.Path("out/shell")
-MARK = "PATCH_ONLINE_V3"
+MARK = "PATCH_ONLINE_V5"
 
 
 def log(msg: str) -> None:
@@ -207,6 +207,48 @@ def patch_sw(src: str) -> str:
         "const read=await state.load,r=await read(u,e.request);",
         "const read=await state.load,r=await read(vurl,e.request);",
         "sw:read-url",
+        1,
+    )
+    src = must(
+        src,
+        "connect-src 'self' https://qd-tjwq-person.tjtele.com",
+        "connect-src 'self' https://cdn.jsdelivr.net https://testingcf.jsdelivr.net https://gcore.jsdelivr.net https://fastly.jsdelivr.net https://gh-proxy.com https://ghproxy.net https://qd-tjwq-person.tjtele.com",
+        "sw:csp-connect",
+        1,
+    )
+    src = must(
+        src,
+        "img-src 'self' blob:;",
+        "img-src 'self' blob: " + CDN.replace(" ", " ") + ";",
+        "sw:csp-img",
+        1,
+    )
+    src = must(
+        src,
+        "signal:AbortSignal.any([signal,AbortSignal.timeout(90000)])",
+        "signal:AbortSignal.any([signal,AbortSignal.timeout(180000)])",
+        "sw:pack-timeout",
+        1,
+    )
+    src = must(
+        src,
+        "if(r.status===206)return r;",
+        "if(r.status===206||r.status===200)return r;",
+        "sw:program-200",
+        1,
+    )
+    src = must(
+        src,
+        "if(r.status!==206||range&&range!==",
+        "if((r.status!==206&&r.status!==200)||range&&range!==",
+        "sw:program-range-guard",
+        1,
+    )
+    src = must(
+        src,
+        "const ctl=AbortSignal.any([signal,AbortSignal.timeout(75000)]);",
+        "const ctl=AbortSignal.any([signal,AbortSignal.timeout(180000)]);",
+        "sw:program-timeout",
         1,
     )
     return src
