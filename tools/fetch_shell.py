@@ -182,6 +182,22 @@ def main() -> int:
     if game and b"bnb2" not in game.lower() and b"app." not in game:
         log("warn: game.html 内容可疑，仍保留原样")
 
+    # game.html 引用的样式/图标/字体等静态资源（脚本主程序由 Cache 提供，不镜像）
+    if game:
+        text = game.decode("utf-8", "replace")
+        static: list[str] = []
+        for match in REF_RE.finditer(text):
+            ref = next((g for g in match.groups() if g), None)
+            path = norm(ref) if ref else None
+            if not path or path in static:
+                continue
+            if pathlib.Path(path).suffix.lower() in {".js", ".mjs", ".json", ".html"}:
+                continue
+            static.append(path)
+        for path in sorted(static):
+            fetch_one(path)
+        log(f"game.html 静态样式资源 {len(static)} 个")
+
     # 加载遮罩资源：按 cloud-loading-view.mjs 的 loadingIndex 抓连续包
     view = local_path("/cloud-loading-view.mjs")
     if view.exists():
