@@ -285,7 +285,7 @@ def main() -> int:
 
     # 程序包走 jsDelivr（壳已放宽 Range 要求）
     write(api_out / "program.json", json.dumps({"url": "assets/pack/program.mjs.gz"}, ensure_ascii=False))
-    log(f"程序包源 = {cdn}")
+    log("程序包源 = assets/pack/program.mjs.gz（Pages 同源）")
 
     write(DIST / "pack-shim.js", shim_js(parts, total, tag, repo, jsd_meta))
 
