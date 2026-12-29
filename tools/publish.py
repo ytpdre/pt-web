@@ -121,11 +121,15 @@ def atomgit_release() -> dict[str, str]:
         log("无 ATOMGIT_TOKEN，跳过 AtomGit Release")
         return {}
     hdr = {"Authorization": f"Bearer {AG}"}
+    branch = "master"
+    st_b, body_b = api(f"https://atomgit.com/api/v5/repos/{AG_REPO}/branches/{branch}", token=AG, headers=hdr)
+    if st_b != 200:
+        branch = "main"
     payload = {
         "tag_name": TAG,
         "name": f"pt-web {TAG}",
         "body": NOTES_HEAD,
-        "target_commitish": "main",
+        "target_commitish": branch,
         "prerelease": False,
     }
     status, body = api(f"https://atomgit.com/api/v5/repos/{AG_REPO}/releases",
@@ -140,10 +144,23 @@ def atomgit_release() -> dict[str, str]:
         log(f"AtomGit Release 已创建 {TAG}")
 
     out: dict[str, str] = {}
+    st0, body0 = api(f"https://atomgit.com/api/v5/repos/{AG_REPO}/releases/tags/{TAG}", token=AG, headers=hdr)
+    existing: set[str] = set()
+    if st0 == 200:
+        existing = {a.get("name") or a.get("file_name") for a in json.loads(body0).get("assets", [])}
+        if existing:
+            log(f"  AtomGit 已有资产 {len(existing)} 个")
     for path in sorted(p for p in REL.iterdir() if p.is_file()):
+        if path.name in existing:
+            log(f"  {path.name} 已存在，跳过")
+            continue
         q = urllib.parse.urlencode({"access_token": AG, "file_name": path.name})
-        status, body = api(f"https://atomgit.com/api/v5/repos/{AG_REPO}/releases/tags/{TAG}/upload_url?{q}",
+        status, body = api(f"https://atomgit.com/api/v5/repos/{AG_REPO}/releases/{TAG}/upload_url?{q}",
                            token=AG, headers=hdr)
+        if status != 200:
+            status, body = api(
+                f"https://atomgit.com/api/v5/repos/{AG_REPO}/releases/tags/{TAG}/upload_url?{q}",
+                token=AG, headers=hdr)
         if status != 200:
             log(f"  {path.name} 获取 upload_url 失败 {status} {body[:200]!r}")
             continue
@@ -154,8 +171,10 @@ def atomgit_release() -> dict[str, str]:
             continue
         hdrs = {"Content-Type": "application/octet-stream"}
         hdrs.update({k: v for k, v in (info.get("headers") or {}).items()})
-        proc = subprocess.run(["curl", "-sS", "-X", "PUT", "-T", str(path), url,
-                               *[f"-H={k}: {v}" for k, v in hdrs.items()]],
+        hargs: list[str] = []
+        for k, v in hdrs.items():
+            hargs += ["-H", f"{k}: {v}"]
+        proc = subprocess.run(["curl", "-sS", "-X", "PUT", "-T", str(path), url, *hargs],
                               capture_output=True, text=True, timeout=3600)
         log(f"  upload {path.name} rc={proc.returncode} {(proc.stdout or proc.stderr)[:160]}")
         time.sleep(0.5)
