@@ -94,6 +94,39 @@ jobs:
           grep -q "Range" out/dist/offline/serve.py
           python -c "import json;[json.load(open(f)) for f in ('out/dist/assets/status.json','out/dist/offline/assets.json','out/release-index.json')]"
 
+      - name: 同步 jsDelivr 分片到 packdata 分支
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          set -eux
+          WORK="$RUNNER_TEMP/packdata-${GITHUB_RUN_ID}"
+          mkdir -p "$WORK"
+          cd "$WORK"
+          git init -q -b packdata
+          git config user.name "mirror-bot"
+          git config user.email "mirror-bot@users.noreply.github.com"
+          cp "$GITHUB_WORKSPACE"/out/dist/jsd/* .
+          git add -A
+          git commit -qm "packdata ${TAG}"
+          git push -f "https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git" HEAD:refs/heads/packdata
+          echo "packdata 文件数 = $(ls -1 | wc -l)"
+
+      - name: 预热 jsDelivr 缓存
+        continue-on-error: true
+        env:
+          REPO: ${{ github.repository }}
+        run: |
+          set -ux
+          cd "$GITHUB_WORKSPACE/out/dist/jsd"
+          for f in *.bin program.mjs.gz; do
+            for h in cdn.jsdelivr.net testingcf.jsdelivr.net; do
+              curl -sS -o /dev/null -w "%{http_code} %{size_download} $h/$f\n" --max-time 240 "https://$h/gh/${REPO}@packdata/$f" || true
+            done
+          done
+          echo "预热完成"
+
       - name: 发布 Release（GitHub + AtomGit）
         if: ${{ github.event_name != 'workflow_dispatch' || inputs.skip_release != true }}
         env:
