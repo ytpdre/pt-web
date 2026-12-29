@@ -107,6 +107,7 @@ SHIM_TEMPLATE = r"""/* PATCH_ONLINE_V5 pack shim：jsDelivr 分片主源 + 代�
   var JSD=__JSD__;
   var JB=__JSD_BASE__;
   var TARGET='/assets/pack/pack.bin';
+  var PROG='/assets/pack/program.mjs.gz', PROGB=__PROGB__;
   var SZ=JSD.shard||8388608;
   var BLK=262144, BTMO=30000, JTMO=120000, SEM=3, CACHEMAX=3;
   var native=globalThis.fetch.bind(globalThis);
@@ -190,9 +191,31 @@ SHIM_TEMPLATE = r"""/* PATCH_ONLINE_V5 pack shim：jsDelivr 分片主源 + 代�
       if(!done)throw last||new Error('资源读取失败');
     }
   }
+  async function programPack(input,init){
+    var h=(init&&init.headers)||{};
+    var range=h.Range||h.range||(input&&input.headers&&input.headers.get&&input.headers.get('Range'));
+    var m=/^bytes=(\d+)-(\d*)$/.exec(range||'');
+    var a=m?+m[1]:0, b=m&&m[2]?Math.min(+m[2],PROGB-1):PROGB-1;
+    if(a>b)throw new Error('程序包范围无效');
+    var len=b-a+1, order=rank().filter(function(s){return s.kind==='jsd';}), last=null;
+    for(var i=0;i<order.length;i++){
+      var src=order[i], ac=new AbortController(), tm=setTimeout(function(){ac.abort();},60000);
+      try{
+        var r=await native(src.base+'program.mjs.gz',{headers:{Range:'bytes='+a+'-'+b},cache:'force-cache',credentials:'omit',signal:ac.signal});
+        if(r.status!==200&&r.status!==206)throw new Error('jsd 程序 HTTP '+r.status);
+        var buf=new Uint8Array(await r.arrayBuffer());
+        if(r.status===200)buf=buf.subarray(a,b+1);
+        if(buf.byteLength!==len)throw new Error('jsd 程序长度 '+buf.byteLength+'/'+len);
+        good(src.id);
+        return new Response(buf,{status:206,headers:{'Content-Range':'bytes '+a+'-'+b+'/'+PROGB,'Content-Length':String(len),'Accept-Ranges':'bytes','Content-Type':'application/octet-stream'}});
+      }catch(e){last=e;}finally{clearTimeout(tm);}
+    }
+    return native(input,init);
+  }
   globalThis.__bnb2Fetch=async function(input,init){
     var raw=typeof input==='string'?input:(input&&input.url)||'';
     var abs=new URL(raw,document.baseURI);
+    if(abs.pathname.endsWith(PROG))return programPack(input,init);
     if(!abs.pathname.endsWith(TARGET))return native(input,init);
     var h=(init&&init.headers)||{};
     var range=h.Range||h.range||(input&&input.headers&&input.headers.get&&input.headers.get('Range'));
@@ -208,7 +231,7 @@ SHIM_TEMPLATE = r"""/* PATCH_ONLINE_V5 pack shim：jsDelivr 分片主源 + 代�
 """
 
 
-def shim_js(parts: list[dict], total: int, tag: str, repo: str, jsd: dict) -> str:
+def shim_js(parts: list[dict], total: int, tag: str, repo: str, jsd: dict, prog_bytes: int = 0) -> str:
     payload = json.dumps(parts, separators=(",", ":"))
     short = tag[2:] if tag.startswith("v-") else tag
     rel = f"https://github.com/{repo}/releases/download/{tag}/pt-web-resources-{short}.bnbpack"
@@ -217,6 +240,7 @@ def shim_js(parts: list[dict], total: int, tag: str, repo: str, jsd: dict) -> st
     return (
         SHIM_TEMPLATE.replace("__PARTS__", payload)
         .replace("__TOTAL__", str(total))
+        .replace("__PROGB__", str(prog_bytes))
         .replace("__REL__", json.dumps(rel))
         .replace("__JSD__", jsd_meta)
         .replace("__JSD_BASE__", bases)
@@ -287,7 +311,7 @@ def main() -> int:
     write(api_out / "program.json", json.dumps({"url": "assets/pack/program.mjs.gz"}, ensure_ascii=False))
     log("程序包源 = assets/pack/program.mjs.gz（Pages 同源）")
 
-    write(DIST / "pack-shim.js", shim_js(parts, total, tag, repo, jsd_meta))
+    write(DIST / "pack-shim.js", shim_js(parts, total, tag, repo, jsd_meta, program_gz.stat().st_size))
 
     write(DIST / ".nojekyll", "")
 
