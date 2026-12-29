@@ -27,7 +27,7 @@ MUST_FILES = [
 ]
 JS_FILES = ["pack-shim.js", "cloud-cache.mjs", "cloud-sw.mjs", "cloud-loading-view.mjs", "cloud-loading-menu.js"]
 NEEDLES = {
-    "cloud-cache.mjs": ["PATCH_ONLINE_V3", "__bnb2Fetch", "assets/api/", "manifest.bin"],
+    "cloud-cache.mjs": ["PATCH_ONLINE_V5", "__bnb2Fetch", "assets/api/", "manifest.bin"],
     "cloud-sw.mjs": ["SWB", "assets/api/game.html", "privatePath(vp)"],
     "cloud-loading-view.mjs": ["assets/api/loading.bin"],
 }
@@ -82,12 +82,28 @@ def main() -> int:
         offset += p["n"]
 
     prog = json.loads((DIST / "assets/api/program.json").read_text("utf-8"))
-    if not (DIST / prog["url"]).is_file():
+    if prog["url"].startswith("http"):
+        print(f"[check] 程序包走远端源 {prog['url']}")
+    elif not (DIST / prog["url"]).is_file():
         fail(f"程序包缺失 {prog['url']}")
 
     biggest = max(f["bytes"] for f in meta["files"])
     if biggest > 100 * 1024 * 1024:
         fail(f"存在超过 100 MB 的文件：{biggest}")
+
+    jsddir = DIST.parent / "jsd"
+    jmeta = json.loads((jsddir / "jsd.json").read_text("utf-8"))
+    if jmeta["total"] != meta["packBytes"]:
+        fail(f"jsd 总长 {jmeta['total']} != packBytes {meta['packBytes']}")
+    if sum(jmeta["sizes"]) != jmeta["total"]:
+        fail("jsd 分片长度合计不符")
+    for name, want in zip(jmeta["files"], jmeta["sizes"]):
+        f = jsddir / name
+        if not f.is_file() or f.stat().st_size != want:
+            fail(f"jsd 分片缺失或长度不符 {name}")
+    if not (jsddir / "program.mjs.gz").is_file():
+        fail("jsd 缺少 program.mjs.gz")
+    print(f"[check] jsd 分片 {len(jmeta['files'])} 片 OK")
 
     size = sum(f["bytes"] for f in meta["files"])
     print(f"[check] 资源包 {total} B / {len(parts)} 片；站点 {len(meta['files'])} 文件 / {size/1048576:.2f} MiB")
