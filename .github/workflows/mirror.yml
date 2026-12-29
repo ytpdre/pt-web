@@ -48,6 +48,12 @@ jobs:
           curl -sS -o /dev/null -w 'atomgit=%{http_code}\n' --max-time 25 https://atomgit.com/ || true
           df -h / | tail -1
 
+      - name: 同步源码到 AtomGit
+        continue-on-error: true
+        env:
+          ATOMGIT_TOKEN: ${{ secrets.ATOMGIT_TOKEN }}
+        run: python tools/sync_atomgit.py
+
       - name: 抓取站点壳与 API 快照
         run: python tools/fetch_shell.py
 
@@ -66,6 +72,15 @@ jobs:
         env:
           TAG: ${{ steps.tag.outputs.tag }}
         run: python tools/build_site.py
+
+      - name: 在线化改造与 Pages 产物
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          set -eux
+          python tools/patch_online.py
+          python tools/build_online.py
+          python tools/check_online.py
 
       - name: 静态自检（前端改造与语法）
         run: |
@@ -113,7 +128,7 @@ jobs:
         if: steps.pages.outcome == 'success'
         uses: actions/upload-pages-artifact@v3
         with:
-          path: out/dist
+          path: out/dist/pages
 
       - name: 部署 Pages
         if: steps.pages.outcome == 'success'

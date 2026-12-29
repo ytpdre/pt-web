@@ -3,10 +3,22 @@
 把 `https://bnb.mapleup.cn/` 的网页版及其全部运行资源做成可离线、可自托管的镜像。
 全部抓取、校验、打包、发布由 GitHub Actions 完成，仓库本身不保存大文件；资源包以 Release 资产形式分发。
 
-- GitHub Pages 门户：`https://ytpdre.github.io/pt-web/`
+- GitHub Pages 在线前端（可直接开局）：`https://ytpdre.github.io/pt-web/`
 - GitHub 仓库：`https://github.com/ytpdre/pt-web`
 - AtomGit 主镜像（国内直连，**主要调用**）：`https://atomgit.com/aztcd/pt-web`
 - GitHub CDN 加速：`https://v6.gh-proxy.com/https://github.com/ytpdre/pt-web/...`
+
+## 在线直出（GitHub Pages）
+
+`https://ytpdre.github.io/pt-web/` 不只是下载门户，它本身就是能直接开局的游戏前端，无需下载离线包：
+
+- 页面壳、静态 API、资源包分片全部同源托管在 Pages；浏览器端不再请求上游 OSS、第三方 CDN 或 gh-proxy，因此没有跨域问题。
+- 资源包按 64 MiB 切成 `assets/pack/pack-<n>.bin`（每片低于 GitHub 100 MB 单文件上限），
+  `pack-shim.js` 把落在分片边界上的 `Range` 请求拼接成一个虚拟的 `assets/pack/pack.bin`，
+  原有 chunk SHA-256 校验链完全不变。
+- 程序包与加载立绘图集同样作为同源静态文件提供：`assets/pack/program.mjs.gz`、`assets/api/loading.bin`。
+- 脚本：`tools/patch_online.py`（幂等改造，先由 `out/shell.orig` 恢复原始壳再打补丁）、
+  `tools/build_online.py`（生成 `out/dist/pages`）、`tools/check_online.py`（语法、标记、分片连续性、sha256 自检）。
 
 ## 上游结构
 
