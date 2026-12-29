@@ -4,15 +4,19 @@
 输出目录：out/dist/pages（直接作为 Pages 根）
   index.html cloud-*.mjs/css/js pack-shim.js
   assets/api/{info.json,manifest.bin,presentation.json,game.html,loading.bin,source.json,program.json}
-  assets/pack/pack-{i}.bin program.mjs.gz
+  assets/pack/pack-{i}.bin（64 MiB 同源分片，Pages 兜底）
 
-资源包按 SHARD 切片，前端通过 pack-shim.js 把跨片 Range 请求合成为一个
-虚拟的 assets/pack/pack.bin，保持原壳的 sha256 校验链完全不变。
+另输出 out/dist/jsd（推送到 packdata 分支，供 jsDelivr 多节点加速）
+  pack-{NN}.bin（8 MiB）、program.mjs.gz、loading.bin、jsd.json
+
+前端 pack-shim.js 把跨片 Range 请求合成虚拟 assets/pack/pack.bin：
+优先 jsDelivr 整片读取（国内 CDN、带 CORS），失败降级到 gh-proxy 与同源分片。
 """
 from __future__ import annotations
 
 import hashlib
 import json
+import os
 import pathlib
 import shutil
 import sys
@@ -22,8 +26,12 @@ SHELL = ROOT / "out/shell"
 API = ROOT / "out/api"
 DATA = ROOT / "out/data"
 DIST = ROOT / "out/dist/pages"
+JSD = ROOT / "out/dist/jsd"
 
-SHARD = 64 * 1024 * 1024  # 每片 64 MiB，低于 Pages 单文件 100 MB 上限
+SHARD = 64 * 1024 * 1024        # Pages 同源兜底分片
+JSD_SHARD = 8 * 1024 * 1024     # jsDelivr 单文件上限 20 MB，取 8 MiB
+JSD_BRANCH = "packdata"
+JSD_HOSTS = ["cdn.jsdelivr.net", "testingcf.jsdelivr.net", "gcore.jsdelivr.net", "fastly.jsdelivr.net"]
 
 
 def log(msg: str) -> None:
@@ -56,7 +64,7 @@ def write(path: pathlib.Path, text: str) -> None:
     path.write_text(text, encoding="utf-8")
 
 
-def split_pack(pack: pathlib.Path, outdir: pathlib.Path) -> tuple[list[dict], int]:
+def split_pack(pack: pathlib.Path, outdir: pathlib.Path, shard: int) -> tuple[list[dict], int]:
     outdir.mkdir(parents=True, exist_ok=True)
     parts: list[dict] = []
     total = pack.stat().st_size
@@ -64,8 +72,8 @@ def split_pack(pack: pathlib.Path, outdir: pathlib.Path) -> tuple[list[dict], in
         idx = 0
         start = 0
         while start < total:
-            size = min(SHARD, total - start)
-            name = f"pack-{idx}.bin"
+            size = min(shard, total - start)
+            name = f"pack-{idx}.bin" if shard >= 16 * 1024 * 1024 else f"pack-{idx:02d}.bin"
             target = outdir / name
             fh.seek(start)
             with target.open("wb") as out:
@@ -76,53 +84,143 @@ def split_pack(pack: pathlib.Path, outdir: pathlib.Path) -> tuple[list[dict], in
                         raise SystemExit("[online] 资源包读取提前结束")
                     out.write(block)
                     left -= len(block)
-            parts.append({"u": f"assets/pack/{name}", "s": start, "n": size})
-            log(f"分片 {name} -> {size} B（offset {start}）")
+            parts.append({"u": name, "s": start, "n": size})
             idx += 1
             start += size
     return parts, total
 
 
-def shim_js(parts: list[dict], total: int) -> str:
-    payload = json.dumps(parts, separators=(",", ":"))
-    return f"""/* PATCH_ONLINE_V3 pack shim：把跨片 Range 请求合成单个虚拟资源包 */
-(function(){{
-  var PARTS={payload};
-  var TOTAL={total};
+def release_ref() -> tuple[str, str]:
+    tag = os.environ.get("TAG", "").strip()
+    if not tag:
+        info = json.loads((API / "info.json").read_text("utf-8"))
+        tag = "v-" + info["manifestSha256"][:8]
+    repo = os.environ.get("GH_REPO", "ytpdre/pt-web").strip() or "ytpdre/pt-web"
+    return tag, repo
+
+
+SHIM_TEMPLATE = r"""/* PATCH_ONLINE_V5 pack shim：jsDelivr 分片主源 + 代理与同源分片兜底 */
+(function(){
+  var PARTS=__PARTS__;
+  var TOTAL=__TOTAL__;
+  var REL=__REL__;
+  var JSD=__JSD__;
+  var JB=__JSD_BASE__;
   var TARGET='/assets/pack/pack.bin';
+  var SZ=JSD.shard||8388608;
+  var BLK=262144, BTMO=30000, JTMO=120000, SEM=3, CACHEMAX=3;
   var native=globalThis.fetch.bind(globalThis);
-  function partAt(off){{for(var i=0;i<PARTS.length;i++){{var p=PARTS[i];if(off>=p.s&&off<p.s+p.n)return p;}}return null;}}
-  async function readRange(a,b,init){{
-    var out=new Uint8Array(b-a+1),off=a,sig=init&&init.signal;
-    while(off<=b){{
+  var penalty={}, cache={}, corder=[], inflight={}, sem=0;
+  var SRCS=[];
+  (function(){for(var i=0;i<JB.length;i++)SRCS.push({id:'jsd'+i,kind:'jsd',base:JB[i]});})();
+  SRCS.push({id:'proxy',kind:'single',base:'https://gh-proxy.com/'+REL});
+  SRCS.push({id:'pages',kind:'parts'});
+  function rank(){return SRCS.slice().sort(function(a,b){var pa=penalty[a.id]||0,pb=penalty[b.id]||0;return pa-pb;});}
+  function bad(id){penalty[id]=(penalty[id]||0)+2;}
+  function good(id){penalty[id]=Math.max(0,(penalty[id]||0)-1);}
+  function partAt(off){for(var i=0;i<PARTS.length;i++){var p=PARTS[i];if(off>=p.s&&off<p.s+p.n)return p;}return null;}
+  function remember(k,v){cache[k]=v;corder.push(k);while(corder.length>CACHEMAX){var k0=corder.shift();if(k0!==k)delete cache[k0];}}
+  async function shard(src,idx){
+    var key=src.id+'#'+idx;
+    if(cache[key])return cache[key];
+    if(inflight[key])return inflight[key];
+    var p=(async function(){
+      while(sem>=SEM)await new Promise(function(r){setTimeout(r,100);});
+      sem++;
+      var ac=new AbortController(),tm=setTimeout(function(){ac.abort();},JTMO);
+      try{
+        var r=await native(src.base+JSD.files[idx],{cache:'force-cache',credentials:'omit',signal:ac.signal});
+        if(!r.ok)throw new Error('jsd HTTP '+r.status);
+        var buf=new Uint8Array(await r.arrayBuffer());
+        var want=Math.min(SZ,TOTAL-idx*SZ);
+        if(buf.byteLength!==want)throw new Error('jsd 长度 '+buf.byteLength+'/'+want);
+        remember(key,buf);
+        return buf;
+      } finally {clearTimeout(tm);sem--;delete inflight[key];}
+    })();
+    inflight[key]=p;return p;
+  }
+  async function rblock(src,off,len,out,base){
+    var q;
+    if(src.kind==='single')q={url:src.base,a:off,b:off+len-1};
+    else{
       var p=partAt(off);
       if(!p)throw new Error('资源分片越界');
-      var rel=off-p.s,len=Math.min(b-off+1,p.n-rel);
-      var url=new URL(p.u,document.baseURI).href;
-      var r=await native(url,{{headers:{{Range:'bytes='+rel+'-'+(rel+len-1)}},cache:'no-store',credentials:'omit',signal:sig}});
-      if(r.status!==206&&r.status!==200)throw new Error('资源分片读取失败 '+r.status);
+      var s=off-p.s;
+      if(s+len>p.n)throw new Error('资源分片跨界');
+      q={url:new URL(p.u,document.baseURI).href,a:s,b:s+len-1};
+    }
+    var ac=new AbortController(),tm=setTimeout(function(){ac.abort();},BTMO);
+    try{
+      var r=await native(q.url,{headers:{Range:'bytes='+q.a+'-'+q.b},cache:'no-store',credentials:'omit',signal:ac.signal});
+      if(r.status!==206&&r.status!==200)throw new Error('HTTP '+r.status);
       var buf=new Uint8Array(await r.arrayBuffer());
-      if(r.status===200)buf=buf.slice(rel,rel+len);
-      if(buf.byteLength!==len)throw new Error('资源分片长度异常');
-      out.set(buf,off-a);off+=len;
-    }}
-    return out;
-  }}
-  globalThis.__bnb2Fetch=async function(input,init){{
+      if(r.status===200)buf=buf.subarray(q.a,q.b+1);
+      if(buf.byteLength!==len)throw new Error('长度异常 '+buf.byteLength+'/'+len);
+      out.set(buf,off-base);
+    } finally {clearTimeout(tm);}
+  }
+  async function rangeFill(src,from,to,out,base){
+    var offs=[],i;
+    for(i=from;i<to;i+=BLK)offs.push(i);
+    var cur=0;
+    async function worker(){
+      while(cur<offs.length){var off=offs[cur++];var len=Math.min(BLK,to-off);await rblock(src,off,len,out,base);}
+    }
+    var ws=[];for(i=0;i<4;i++)ws.push(worker());
+    await Promise.all(ws);
+  }
+  async function fill(out,base,from,to){
+    var segs=[],cur=from;
+    while(cur<to){var e=Math.min(to,(Math.floor(cur/SZ)+1)*SZ);segs.push([cur,e]);cur=e;}
+    for(var s=0;s<segs.length;s++){
+      var a=segs[s][0],b=segs[s][1],done=false,last=null,ro=rank();
+      for(var k=0;k<ro.length&&!done;k++){
+        var src=ro[k];
+        try{
+          if(src.kind==='jsd'){
+            var idx=Math.floor(a/SZ),buf=await shard(src,idx);
+            out.set(buf.subarray(a-idx*SZ,b-idx*SZ),a-base);
+          }else{
+            await rangeFill(src,a,b,out,base);
+          }
+          good(src.id);done=true;
+        }catch(e){bad(src.id);last=e;}
+      }
+      if(!done)throw last||new Error('资源读取失败');
+    }
+  }
+  globalThis.__bnb2Fetch=async function(input,init){
     var raw=typeof input==='string'?input:(input&&input.url)||'';
     var abs=new URL(raw,document.baseURI);
     if(!abs.pathname.endsWith(TARGET))return native(input,init);
-    var h=(init&&init.headers)||{{}};
+    var h=(init&&init.headers)||{};
     var range=h.Range||h.range||(input&&input.headers&&input.headers.get&&input.headers.get('Range'));
-    var m=/^bytes=(\\d+)-(\\d+)$/.exec(range||'');
+    var m=/^bytes=(\d+)-(\d*)$/.exec(range||'');
     if(!m)throw new Error('资源包必须按 Range 读取');
-    var a=+m[1],b=Math.min(+m[2],TOTAL-1);
+    var a=+m[1],b=m[2]?Math.min(+m[2],TOTAL-1):TOTAL-1;
     if(a>b)throw new Error('资源包范围无效');
-    var body=await readRange(a,b,init);
-    return new Response(body,{{status:206,headers:{{'Content-Range':'bytes '+a+'-'+b+'/'+TOTAL,'Content-Length':String(body.byteLength),'Accept-Ranges':'bytes','Content-Type':'application/octet-stream'}}}});
-  }};
-}})();
+    var out=new Uint8Array(b-a+1);
+    await fill(out,a,a,b+1);
+    return new Response(out,{status:206,headers:{'Content-Range':'bytes '+a+'-'+b+'/'+TOTAL,'Content-Length':String(out.byteLength),'Accept-Ranges':'bytes','Content-Type':'application/octet-stream'}});
+  };
+})();
 """
+
+
+def shim_js(parts: list[dict], total: int, tag: str, repo: str, jsd: dict) -> str:
+    payload = json.dumps(parts, separators=(",", ":"))
+    short = tag[2:] if tag.startswith("v-") else tag
+    rel = f"https://github.com/{repo}/releases/download/{tag}/pt-web-resources-{short}.bnbpack"
+    bases = json.dumps([f"https://{h}/gh/{repo}@{JSD_BRANCH}/" for h in JSD_HOSTS])
+    jsd_meta = json.dumps({"shard": jsd["shard"], "files": jsd["files"]}, separators=(",", ":"))
+    return (
+        SHIM_TEMPLATE.replace("__PARTS__", payload)
+        .replace("__TOTAL__", str(total))
+        .replace("__REL__", json.dumps(rel))
+        .replace("__JSD__", jsd_meta)
+        .replace("__JSD_BASE__", bases)
+    )
 
 
 def main() -> int:
@@ -132,6 +230,9 @@ def main() -> int:
     if DIST.exists():
         shutil.rmtree(DIST)
     DIST.mkdir(parents=True)
+    if JSD.exists():
+        shutil.rmtree(JSD)
+    JSD.mkdir(parents=True)
 
     n = copytree(SHELL, DIST)
     log(f"前端壳 {n} 个文件")
@@ -151,22 +252,49 @@ def main() -> int:
     program_gz = DATA / "program.gz"
     if not pack.exists():
         raise SystemExit("[online] 缺少 out/data/pack.bin（先跑 tools/fetch_pack.py）")
-    parts, total = split_pack(pack, DIST / "assets/pack")
-    write(DIST / "pack-shim.js", shim_js(parts, total))
-
-    if program_gz.exists():
-        shutil.copy2(program_gz, DIST / "assets/pack/program.mjs.gz")
-        write(api_out / "program.json", json.dumps({"url": "assets/pack/program.mjs.gz"}, ensure_ascii=False))
-    else:
+    if not program_gz.exists():
         raise SystemExit("[online] 缺少 out/data/program.gz")
 
+    # Pages 同源兜底分片
+    parts, total = split_pack(pack, DIST / "assets/pack", SHARD)
+    shutil.copy2(program_gz, DIST / "assets/pack/program.mjs.gz")
     write(api_out / "source.json", json.dumps({"url": "assets/pack/pack.bin"}, ensure_ascii=False))
+
+    # jsDelivr 分片（packdata 分支）
+    jsd_parts, jsd_total = split_pack(pack, JSD, JSD_SHARD)
+    if jsd_total != total:
+        raise SystemExit("[online] jsd 分片总长与包长不符")
+    shutil.copy2(program_gz, JSD / "program.mjs.gz")
+    if (API / "loading.bin").exists():
+        shutil.copy2(API / "loading.bin", JSD / "loading.bin")
+    tag, repo = release_ref()
+    jsd_meta = {
+        "schema": "bnb2-jsd-1",
+        "shard": JSD_SHARD,
+        "total": total,
+        "files": [p["u"] for p in jsd_parts],
+        "sizes": [p["n"] for p in jsd_parts],
+        "packSha256": sha256_file(pack),
+        "manifestSha256": info.get("manifestSha256"),
+        "tag": tag,
+        "repo": repo,
+        "branch": JSD_BRANCH,
+    }
+    write(JSD / "jsd.json", json.dumps(jsd_meta, ensure_ascii=False, indent=1))
+    log(f"jsd 分片 {len(jsd_parts)} 片 / {total/1048576:.2f} MiB")
+
+    # 程序包走 jsDelivr（壳已放宽 Range 要求）
+    cdn = f"https://{JSD_HOSTS[0]}/gh/{repo}@{JSD_BRANCH}/program.mjs.gz"
+    write(api_out / "program.json", json.dumps({"url": cdn}, ensure_ascii=False))
+    log(f"程序包源 = {cdn}")
+
+    write(DIST / "pack-shim.js", shim_js(parts, total, tag, repo, jsd_meta))
+
     write(DIST / ".nojekyll", "")
 
     manifest_sha = sha256_file(api_out / "manifest.bin")
     if manifest_sha != info.get("manifestSha256"):
         raise SystemExit(f"[online] manifest sha256 不符：{manifest_sha}")
-    pack_sha = sha256_file(pack)
 
     files = []
     for item in sorted(DIST.rglob("*")):
@@ -182,12 +310,13 @@ def main() -> int:
         api_out / "online.json",
         json.dumps(
             {
-                "schema": "bnb2-pages-online-1",
+                "schema": "bnb2-pages-online-2",
                 "manifestSha256": info.get("manifestSha256"),
-                "packSha256": pack_sha,
+                "packSha256": jsd_meta["packSha256"],
                 "packBytes": total,
                 "shard": SHARD,
                 "parts": parts,
+                "jsd": {"shard": JSD_SHARD, "files": jsd_meta["files"], "hosts": JSD_HOSTS, "branch": JSD_BRANCH},
                 "files": files,
             },
             ensure_ascii=False,
@@ -196,7 +325,7 @@ def main() -> int:
     )
 
     size = sum(f["bytes"] for f in files)
-    log(f"Pages 产物就绪：{len(files)} 个文件 / {size/1048576:.2f} MiB / 资源分片 {len(parts)} 片")
+    log(f"Pages 产物就绪：{len(files)} 个文件 / {size/1048576:.2f} MiB / 兜底分片 {len(parts)} 片")
     return 0
 
 
