@@ -247,6 +247,33 @@ def shim_js(parts: list[dict], total: int, tag: str, repo: str, jsd: dict, prog_
     )
 
 
+GAME_SHIM_MARK = "pt-web-health-shim"
+GAME_SHIM = (
+    "<!--pt-web-health-shim--><script>(function(){"
+    "var B=new URL('../../',location.href).href.replace(/\\/$/,'');"
+    "var f=globalThis.fetch&&globalThis.fetch.bind(globalThis);"
+    "if(!f)return;"
+    "globalThis.__bnb2Fetch=function(u,o){"
+    "var s=typeof u==='string'?u:(u&&u.url)||'';"
+    "if(s.indexOf('/api/web/v1/health')===0){"
+    "return Promise.resolve(new Response(JSON.stringify({ok:true,time:Date.now()}),"
+    "{status:200,headers:{'content-type':'application/json','cache-control':'no-store'}}));}"
+    "return f(u,o);};})();</script>"
+)
+
+
+def write_game_html(src: pathlib.Path, dst: pathlib.Path) -> None:
+    """复制 game.html 并注入同源 health 探测 shim，避免子路径部署下 /api/web/v1/health 404。"""
+    text = src.read_text("utf-8")
+    if GAME_SHIM_MARK not in text:
+        if "</head>" in text:
+            text = text.replace("</head>", GAME_SHIM + "</head>", 1)
+        else:
+            text = GAME_SHIM + text
+        log("game.html 注入 health shim")
+    write(dst, text)
+
+
 def main() -> int:
     for need in (SHELL / "cloud-cache.mjs", API / "info.json", API / "manifest.json"):
         if not need.exists():
@@ -266,7 +293,7 @@ def main() -> int:
     shutil.copy2(API / "info.json", api_out / "info.json")
     shutil.copy2(API / "manifest.json", api_out / "manifest.bin")
     shutil.copy2(API / "presentation.json", api_out / "presentation.json")
-    shutil.copy2(API / "game.html", api_out / "game.html")
+    write_game_html(API / "game.html", api_out / "game.html")
     if (API / "loading.bin").exists():
         shutil.copy2(API / "loading.bin", api_out / "loading.bin")
     info = json.loads((API / "info.json").read_text("utf-8"))
@@ -354,3 +381,4 @@ def main() -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+
