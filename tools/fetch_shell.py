@@ -18,6 +18,7 @@ import os
 import pathlib
 import re
 import sys
+import time
 import urllib.error
 import urllib.request
 
@@ -29,6 +30,7 @@ UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 )
+MIRROR_UA = "pt-web-mirror/1.0 (+github actions)"
 
 SEEDS = [
     "/",
@@ -193,21 +195,42 @@ def main() -> int:
             lpin = pin_m.group(1)
             log(f"loadingIndex {len(index)} 段 / {total} B / pin {lpin[:12]}")
             try:
-                body, _, _ = http_get(f"{BASE}/api/cloud-assets/loading-source?sha256={lpin}", timeout=60)
-                src = json.loads(body)["url"]
                 buf = bytearray(total)
+                src = None
                 for path, start, size, digest in index:
-                    req = urllib.request.Request(
-                        src,
-                        headers={"Range": f"bytes={start}-{start + size - 1}", "User-Agent": UA},
-                    )
-                    with urllib.request.urlopen(req, timeout=120) as resp:
-                        if resp.status != 206:
-                            raise RuntimeError(f"loading range status {resp.status}")
-                        data = resp.read()
-                    if len(data) != size or hashlib.sha256(data).hexdigest() != digest:
-                        raise RuntimeError(f"loading 段校验失败 {path}")
-                    buf[start:start + size] = data
+                    last = None
+                    for attempt in range(4):
+                        if not src:
+                            body, _, _ = http_get(
+                                f"{BASE}/api/cloud-assets/loading-source?sha256={lpin}", timeout=60
+                            )
+                            src = json.loads(body)["url"]
+                        try:
+                            req = urllib.request.Request(
+                                src,
+                                headers={
+                                    "Range": f"bytes={start}-{start + size - 1}",
+                                    "User-Agent": MIRROR_UA,
+                                    "Accept": "*/*",
+                                    "Referer": f"{BASE}/",
+                                },
+                            )
+                            with urllib.request.urlopen(req, timeout=180) as resp:
+                                if resp.status != 206:
+                                    raise RuntimeError(f"loading range status {resp.status}")
+                                data = resp.read()
+                            if len(data) != size or hashlib.sha256(data).hexdigest() != digest:
+                                raise RuntimeError(f"loading 段校验失败 {path}")
+                            buf[start:start + size] = data
+                            last = None
+                            break
+                        except Exception as exc:  # noqa: BLE001
+                            last = exc
+                            src = None
+                            log(f"  retry {path} ({attempt + 1}/4): {exc}")
+                            time.sleep(1.5 * (attempt + 1))
+                    if last is not None:
+                        raise RuntimeError(f"{path} 段重试耗尽: {last}")
                 (API / "loading.bin").write_bytes(bytes(buf))
                 records.append(
                     {
@@ -217,7 +240,7 @@ def main() -> int:
                         "segments": len(index),
                     }
                 )
-                log(f"loading.bin {total} B 完成")
+                log(f"loading.bin {total} B 完成（{len(index)} 段）")
             except Exception as exc:  # noqa: BLE001
                 log(f"warn: loading 资源抓取失败（镜像页会回退到线上图）: {exc}")
 

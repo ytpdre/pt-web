@@ -176,8 +176,16 @@ def main() -> int:
     if not TAG:
         log("TAG 未设置")
         return 1
-    gh_urls = github_release()
-    ag_urls = atomgit_release()
+    try:
+        gh_urls = github_release()
+    except Exception as exc:  # noqa: BLE001
+        log(f"GitHub 发布异常: {exc}")
+        gh_urls = {}
+    try:
+        ag_urls = atomgit_release()
+    except Exception as exc:  # noqa: BLE001
+        log(f"AtomGit 发布异常（不影响 GitHub 资产）: {exc}")
+        ag_urls = {}
     result = {"tag": TAG, "github": gh_urls, "atomgit": ag_urls}
     pathlib.Path("out/release-urls.json").write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
     log(f"GitHub 资产 {len(gh_urls)} 个 / AtomGit 资产 {len(ag_urls)} 个")
