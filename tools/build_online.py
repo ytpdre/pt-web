@@ -269,6 +269,10 @@ def main() -> int:
     shutil.copy2(API / "game.html", api_out / "game.html")
     if (API / "loading.bin").exists():
         shutil.copy2(API / "loading.bin", api_out / "loading.bin")
+    elif "assets/api/loading.bin" in (SHELL / "cloud-loading-view.mjs").read_text(
+        "utf-8", "replace"
+    ):
+        raise SystemExit("[online] cloud-loading-view 需要 assets/api/loading.bin，但 out/api/loading.bin 缺失")
     info = json.loads((API / "info.json").read_text("utf-8"))
     log(f"manifest sha256={info.get('manifestSha256')} program={info.get('program')}")
 

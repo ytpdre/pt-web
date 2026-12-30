@@ -61,6 +61,51 @@ def log(msg: str) -> None:
     print(f"[shell] {msg}", flush=True)
 
 
+def release_tag() -> str:
+    try:
+        info = json.loads((API / "info.json").read_text("utf-8"))
+        return "v-" + info["manifestSha256"][:8]
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def fetch_loading_mirror(pin: str, total: int) -> bytes:
+    """loading 图集整包镜像兜底：上游签名 URL 403 时改从已发布资产取。"""
+    pin8 = pin[:8]
+    tag = release_tag()
+    urls: list[str] = []
+    if tag:
+        urls.append(
+            f"https://github.com/ytpdre/pt-web/releases/download/{tag}/pt-web-loading-{pin8}.bin"
+        )
+        urls.append(
+            f"https://atomgit.com/aztcd/pt-web/releases/download/{tag}/pt-web-loading-{pin8}.bin"
+        )
+    urls.extend(
+        [
+            "https://cdn.jsdelivr.net/gh/ytpdre/pt-web@packdata/loading.bin",
+            "https://testingcf.jsdelivr.net/gh/ytpdre/pt-web@packdata/loading.bin",
+            "https://ytpdre.github.io/pt-web/assets/api/loading.bin",
+        ]
+    )
+    last: Exception | None = None
+    for url in urls:
+        for attempt in range(2):
+            try:
+                data, _, _ = http_get(url, timeout=180)
+                if len(data) != total:
+                    raise RuntimeError(f"长度 {len(data)} != {total}")
+                if hashlib.sha256(data).hexdigest() != pin:
+                    raise RuntimeError("sha256 不匹配")
+                log(f"loading 兜底命中：{url}")
+                return data
+            except Exception as exc:  # noqa: BLE001
+                last = exc
+                time.sleep(1.0 * (attempt + 1))
+        log(f"  loading 兜底失败 {url}: {last}")
+    raise RuntimeError(f"loading 兜底源全部失败: {last}")
+
+
 def http_get(url: str, headers: dict | None = None, timeout: int = 60):
     req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "*/*", **(headers or {})})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -258,7 +303,23 @@ def main() -> int:
                 )
                 log(f"loading.bin {total} B 完成（{len(index)} 段）")
             except Exception as exc:  # noqa: BLE001
-                log(f"warn: loading 资源抓取失败（镜像页会回退到线上图）: {exc}")
+                log(f"warn: loading 分段抓取失败，改走镜像兜底: {exc}")
+                try:
+                    data = fetch_loading_mirror(lpin, total)
+                except Exception as exc2:  # noqa: BLE001
+                    log(f"warn: loading 资源抓取失败（镜像页会回退到线上图）: {exc2}")
+                else:
+                    (API / "loading.bin").write_bytes(data)
+                    records.append(
+                        {
+                            "api": "loading.bin",
+                            "bytes": total,
+                            "sha256": hashlib.sha256(data).hexdigest(),
+                            "segments": len(index),
+                            "source": "mirror",
+                        }
+                    )
+                    log(f"loading.bin {total} B 完成（镜像兜底）")
 
     (OUT / "shell-index.json").write_text(
         json.dumps({"upstream": BASE, "records": records}, ensure_ascii=False, indent=2),

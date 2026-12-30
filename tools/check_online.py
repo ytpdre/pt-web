@@ -24,6 +24,7 @@ MUST_FILES = [
     "assets/api/source.json",
     "assets/api/program.json",
     "assets/api/presentation.json",
+    "assets/api/loading.bin",
 ]
 JS_FILES = ["pack-shim.js", "cloud-cache.mjs", "cloud-sw.mjs", "cloud-loading-view.mjs", "cloud-loading-menu.js"]
 NEEDLES = {

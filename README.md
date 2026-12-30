@@ -80,6 +80,8 @@
 - 资源版权归上游与原作者所有，本仓库仅作页面结构与资源的归档镜像，请勿用于商业用途；上游有异议可随时下线。
 - 镜像不修改游戏逻辑，只改资源地址获取方式；`cloud-cache.mjs` 等文件保留原始代码，仅插入 `MIRROR_*` 前置声明与白名单替换。
 - 上游改版会让补丁失配，`build_site.py` 在关键补丁未命中时直接失败（退出码 3），不会产出半成品。
+- 加载图集（`assets/api/loading.bin`）优先按 `loadingIndex` 直连上游分段抓取；上游签名 URL 返回 403 时自动降级到 GitHub / AtomGit Release、jsDelivr `packdata`、线上 Pages 四类镜像源，按整包 SHA-256 校验后复用。该文件缺失时 `build_online.py` 直接失败，`check_online.py` 也会报错，避免线上出现 404。
+- 游戏程序内部会探测 `/api/web/v1/health`（同源根路径）。该接口属于上游服务端能力，Pages 静态镜像没有对应后端，因此在浏览器控制台会看到一条 `404 https://ytpdre.github.io/api/web/v1/health`。这是登录/服务探测项，不影响首页、资源包、程序包加载与登录界面呈现；Pages 项目站点作用域限于 `/pt-web/`，Service Worker 无法拦截站点根路径请求，页面级 shim 也拦不住程序内部的封包 fetch，故不做伪造响应。
 
 ## 本地构建
 
